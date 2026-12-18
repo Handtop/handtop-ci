@@ -1,4 +1,4 @@
-"""Run one public Handtop bridge migration on a disposable native ARM64 runner."""
+"""Run a stock migration or a bridge update on a disposable native ARM64 runner."""
 import hashlib
 import json
 import os
@@ -25,6 +25,10 @@ IMAGES = {
     "v0.4.1": ("20261118", "8290e50d26df41f5039f7c0864bd0472a56d80ddc2ed817ff34f684151a8af01",
                64, "320ad66f597c1dbd98192d2b0a7e83bce3e73bd218432aa956d705a1379bd35c"),
 }
+JUMP = "v0.6.3"
+CASES = {**IMAGES, JUMP: (
+    "20261217", "90504ac436c261987f0e68aadfa78d494d06d2a5bdf4094d253d8412e54d0443",
+    21, "0000c1cc65dbeba0d6b52b75fd230b62d738d5bf072a840d027ad59a0a3e7912")}
 SHA = r"[0-9a-f]{64}"
 COMMIT = r"[0-9a-f]{40}"
 ID = r"ci-[0-9a-f]{32}"
@@ -115,13 +119,24 @@ def verify_tree(src, apt, gnupg):
         "--nonempty", "trixie-bridge", "--min-valid-days", "0")
 
 
+def image_name(stock):
+    model = "-rg35xx-h" if stock == JUMP else ""
+    return f"handtop-{CASES[stock][0]}-{stock}{model}.img.xz"
+
+
+def label(stock, version):
+    return f"{image_name(stock)} to {version}" if stock == JUMP else stock
+
+
 def check_log(text, stock, version):
-    _, _, count, expected = IMAGES[stock]
+    _, _, count, expected = CASES[stock]
     lines = text.splitlines(keepends=True)
-    need(lines and lines[-1] == f"{stock}: {count} passed, 0 failed\n" and
-         not any(s.startswith("FAIL:") for s in lines), "missing test summary")
+    need(lines and lines[-1] == f"{label(stock, version)}: {count} passed, 0 failed\n" and
+         not any(re.match(r"^(FAIL|SKIP|SKIPPED)\b", s) for s in lines), "missing test summary")
     passed = [s for s in lines if s.startswith("PASS: ")]
-    need(f"PASS: Handtop at {version}\n" in passed and len(passed) == count, "version or count")
+    target = (f"PASS: Handtop's packages at {version} (forward again)\n" if stock == JUMP
+              else f"PASS: Handtop at {version}\n")
+    need(target in passed and len(passed) == count, "version or count")
     normalized = "".join(passed).replace(version, "@candidate")
     need(hashlib.sha256(normalized.encode()).hexdigest() == expected, "assertions changed")
     return passed
@@ -136,12 +151,13 @@ set -uo pipefail
 cd "$1/source" || exit 1
 export HANDTOP_TEST_ARCHIVE="$1/r1" HANDTOP_ARCHIVE_TREE="$1/apt"
 export PYTHONDONTWRITEBYTECODE=1
-bash tools/migrate-test.sh "$2"
+bash "$3" "$2"
 rc=$?
 cg=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)
 echo "RESOURCES $(awk '/^usage_usec/ {print $2}' "$cg/cpu.stat") $(cat "$cg/memory.peak")"
 exit "$rc"
-""", "migration", work, image]
+""", "bridge", work, image,
+        "tools/jump-test.sh" if report["stock"] == JUMP else "tools/migrate-test.sh"]
     log = work / "migration.log"
     start = time.monotonic()
     disk = shutil.disk_usage(work).free
@@ -165,7 +181,7 @@ exit "$rc"
 
 def main():
     stock = os.environ["STOCK"]
-    date, image_sha, _, _ = IMAGES[stock]
+    image_sha = CASES[stock][1]
     bid, digest = os.environ["BUILD_ID"], os.environ["MANIFEST_SHA256"]
     need(re.fullmatch(ID, bid) and re.fullmatch(SHA, digest), "invalid identifiers")
     report = dict(build_id=bid, manifest=digest, stock=stock, image=image_sha,
@@ -198,12 +214,12 @@ def main():
         checkout(apt, "handtop-apt", m["archive"])
         verify_tree(src, apt, work/"gnupg")
         report["stage"] = "image"
-        name = f"handtop-{date}-{stock}.img.xz"
+        name = image_name(stock)
         base = f"https://github.com/Handtop/handtop/releases/download/{stock}/{name}"
         fetch(base+".sha256", work/"checksum", 4096)
         need((work/"checksum").read_text().split() == [image_sha, name], "image sidecar")
         fetch(base, work/name, 1024**3, image_sha)
-        report["stage"] = "migration"
+        report["stage"] = "jump" if stock == JUMP else "migration"
         execute(work, work/name, m["version"], report)
         report.update(result="PASS", stage="complete")
     except Exception:

@@ -1,4 +1,4 @@
-name: Bridge migrations
+name: Bridge migrations and updates
 on:
   workflow_dispatch:
     inputs:
@@ -17,18 +17,24 @@ permissions:
 jobs:
   migrate:
     if: github.repository_id == '1501465449' && github.ref == 'refs/heads/main'
-    name: Migrate ${{ matrix.image }}
+    name: ${{ matrix.title }}
     strategy:
       fail-fast: false
       matrix:
-        image: ['v0.4.0', 'v0.4.1']
+        include:
+          - image: v0.4.0
+            title: Migrate v0.4.0
+          - image: v0.4.1
+            title: Migrate v0.4.1
+          - image: v0.6.3
+            title: Jump from v0.6.3
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify inputs and run the stock migration
+      - name: Verify inputs and test the upgrade path
         env:
           BUILD_ID: ${{ inputs.build_id }}
           MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
