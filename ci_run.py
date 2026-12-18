@@ -99,7 +99,24 @@ def fetch_source(source, manifest, migration):
         migrate.run("git", "tag", "v"+manifest["version"], manifest["source"], cwd=source)
 
 
-def execute(folder, plan, m, base, case, progress):
+def diagnostic_runner(source, revision):
+    """Use a reviewed test-only revision in the disposable checkout."""
+    script = "tools/virtual-test.sh"
+    def git(*args):
+        return migrate.run("git", *args, cwd=source)
+
+    need(re.fullmatch(migrate.COMMIT, revision), "expected a full commit ID")
+    git("fetch", "-q", "--no-tags", "--depth=1", "https://github.com/Handtop/handtop.git", revision)
+    need(git("rev-parse", "FETCH_HEAD^{commit}") == revision and
+         git("diff", "--no-renames", "--name-only", "HEAD", revision) == script and
+         git("ls-tree", revision, "--", script).startswith("100755 blob "),
+         "expected only a Virtual test script change")
+    git("restore", "--source=" + revision, "--worktree", "--", script)
+    need(git("hash-object", "--no-filters", script) == git("rev-parse", revision + ":" + script),
+         "unexpected test script bytes")
+
+
+def execute(folder, plan, m, base, case, progress, runner=""):
     need(platform.machine() == "aarch64" and shutil.disk_usage(folder).free >= 9*1024**3,
          "runner requirements")
     suite = case["suite"]
@@ -134,7 +151,11 @@ def execute(folder, plan, m, base, case, progress):
                                  reference=ref)
     progress["stage"] = "suite"
     if suite == "virtual":
-        expected, _ = ci_virtual.plan(source, work, case["model"])
+        expected, size = ci_virtual.plan(source, work, case["model"])
+        if runner:
+            diagnostic_runner(source, runner)
+            need(ci_virtual.plan(source, work, case["model"]) == (expected, size),
+                 "diagnostic changed the original capture plan")
         return ci_virtual.run(source, work, case["model"], expected=expected), expected
     need(suite == "update", "unknown suite")
     return ci_update.run_update(source, work, folder/"r1", m, descriptor), None
@@ -199,6 +220,10 @@ def main(op):
         raise
     selection = os.environ.get("VIRTUAL_ONLY", "0")
     matrix = dispatch_matrix(plan, selection)
+    runner = os.environ.get("VIRTUAL_RUNNER", "")
+    if runner:
+        need(selection == "1" and re.fullmatch(migrate.COMMIT, runner),
+             "test revisions require a partial Virtual diagnostic")
     if op == "matrix":
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             print("cases=" + json.dumps(matrix, separators=(",", ":")), file=output)
@@ -208,7 +233,7 @@ def main(op):
         row = binding(plan, case, workflow, run_id, attempt)
         progress = dict(stage="inputs", passed=0)
         try:
-            data, expected = execute(folder, plan, manifest, base, case, progress)
+            data, expected = execute(folder, plan, manifest, base, case, progress, runner)
             progress.update(stage="evidence", passed=data["passed"])
             full = dict(row, result="PASS", data=data)
             validate_result(full, plan, case, workflow, run_id, attempt, expected)
@@ -217,9 +242,14 @@ def main(op):
                               manifest["screens_recipient"], Path.cwd()/"screens.age")
         except Exception as exc:
             info = failure(row, progress, exc)
+            if runner:
+                info["diagnostic_runner"] = runner
             Path("report.json").write_text(json.dumps(info))
             print("::error::Failed during", info["stage"], "after", info["passed"], "checks")
             raise
+        if runner:
+            # A diagnostic report cannot satisfy the full collector's exact schema.
+            full["diagnostic_runner"] = runner
         Path("report.json").write_text(json.dumps(full))
     elif op == "summary":
         need(selection == "0", "partial diagnostics cannot summarize a candidate")

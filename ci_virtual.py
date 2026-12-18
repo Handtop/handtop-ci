@@ -144,6 +144,14 @@ def _issue(folder, report, captures):
             reason = "capture"
             if detail.startswith("no measurable window in time:"):
                 reason = "no-window"
+                if view == "desktop":
+                    component = {
+                        "no measurable window in time: swaybg": "swaybg",
+                        "no measurable window in time: waybar": "waybar",
+                        "no measurable window in time: swaybg, waybar": "both",
+                    }.get(detail)
+                    if component:
+                        return dict(item, view=view, reason=reason, component=component)
             elif detail == "window sizes did not settle in time":
                 reason = "unstable-window"
             elif " exited before capture completed (status " in detail:

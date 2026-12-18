@@ -16,6 +16,10 @@ on:
         description: Run only Virtual on a single-image development trial
         type: boolean
         default: false
+      virtual_runner:
+        description: Optional Handtop commit changing only tools/virtual-test.sh for a Virtual diagnostic
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -25,6 +29,7 @@ env:
   PLAN_SHA256: ${{ inputs.plan_sha256 }}
   BUILD_CREATED_AT: ${{ inputs.created_at }}
   VIRTUAL_ONLY: ${{ inputs.virtual_only && '1' || '0' }}
+  VIRTUAL_RUNNER: ${{ inputs.virtual_runner }}
 
 jobs:
   plan:

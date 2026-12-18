@@ -14,4 +14,6 @@ Each CI prerelease has a unique build ID. Its manifest identifies the source com
 
 The candidate workflow runs by explicit dispatch with a build ID and the SHA-256 digest of the saved plan. Pull requests do not trigger it. Each job checks the inputs it uses. The results include coverage, timing and resource use. Failure reports give the last stage and progress when available. Virtual encrypts verified screenshots for the build operator before upload. Raw logs and private keys stay off the public site.
 
+For a single-image development trial, `virtual_only` runs the Virtual diagnostic separately. Its optional `virtual_runner` input accepts a reviewed Handtop commit that changes only the executable `tools/virtual-test.sh`. The model dimensions and full capture list must match the original plan. Reports record the test revision separately from the image source. Partial diagnostics never produce a candidate verdict.
+
 See [Actions](https://github.com/Handtop/handtop-ci/actions) for run results.
