@@ -73,10 +73,10 @@ def read_manifest(path, build_id, digest):
          "invalid request")
     data = json.loads(path.read_bytes())
     need(data.get("schema") == 1 and data["build_id"] == build_id and
-         data["kind"] in ("pilot", "release") and data["bridge"] == BRIDGE and
+         data["kind"] in ("pilot", "test", "release") and data["bridge"] == BRIDGE and
          re.fullmatch(COMMIT, data["source"]) and re.fullmatch(COMMIT, data["archive"]) and
          re.fullmatch(VERSION, data["version"]) and re.fullmatch(SHA, data["bundle"]) and
-         data["kind"] == ("pilot" if "+" in data["version"] else "release"), "bad manifest")
+         (data["kind"] == "release") == ("+" not in data["version"]), "bad manifest")
     if "+" in data["version"]:
         need(data["source"].startswith(data["version"].split(".g")[-1]), "wrong candidate")
     files = data["files"]
@@ -200,6 +200,7 @@ def main():
         url = f"https://github.com/{REPO}/releases/download/{bid}"
         fetch(url + "/manifest.json", work/"manifest.json", 65536, digest)
         m = read_manifest(work/"manifest.json", bid, digest)
+        need(m["kind"] in ("pilot", "release"), "trial requires the candidate workflow")
         report.update({k:m[k] for k in ("source", "version", "archive", "bridge", "bundle", "kind")})
         fetch(url + "/r1.tar", work/"r1.tar", 256*1024**2, m["bundle"])
         unpack(work/"r1.tar", work/"r1", m)

@@ -1,0 +1,98 @@
+name: Candidate checks
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        required: true
+        type: string
+      plan_sha256:
+        required: true
+        type: string
+      created_at:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  BUILD_ID: ${{ inputs.build_id }}
+  PLAN_SHA256: ${{ inputs.plan_sha256 }}
+  BUILD_CREATED_AT: ${{ inputs.created_at }}
+
+jobs:
+  plan:
+    name: Prepare matrix
+    if: github.repository_id == '1501465449' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      cases: ${{ steps.matrix.outputs.cases }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: matrix
+        run: python3 -IB ci_run.py matrix
+
+  checks:
+    needs: plan
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.cases) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install tools for the image checks
+        if: matrix.suite == 'virtual' || matrix.suite == 'update'
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -qy install --no-install-recommends rsync zstd python3-pytest python3-pil python3-gi gir1.2-gdkpixbuf-2.0 gir1.2-gtk-3.0 python3-cairo dpkg-dev apt-utils perl git util-linux xvfb xauth
+          if [[ "$SUITE" == virtual ]]; then
+            sudo apt-get -qy install --no-install-recommends age
+          fi
+        env:
+          SUITE: ${{ matrix.suite }}
+      - name: Verify inputs and run the selected case
+        env:
+          CASE_ID: ${{ matrix.id }}
+        run: python3 -IB ci_run.py case
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: success() && matrix.suite == 'virtual'
+        with:
+          name: screens-${{ matrix.id }}-${{ github.run_attempt }}
+          path: screens.age
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && hashFiles('report.json') != ''
+        with:
+          name: case-${{ matrix.id }}-${{ github.run_attempt }}
+          path: report.json
+          if-no-files-found: error
+          retention-days: 14
+
+  summary:
+    name: Candidate summary
+    if: always() && needs.plan.result == 'success'
+    needs: [plan, checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: case-*-${{ github.run_attempt }}
+          path: reports
+      - name: Summarize the expected cases
+        if: always()
+        env:
+          MATRIX_RESULT: ${{ needs.checks.result }}
+        run: python3 -IB ci_run.py summary
