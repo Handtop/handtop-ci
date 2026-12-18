@@ -74,16 +74,18 @@ def validate_result(row, plan, case, workflow, run_id, attempt, screens):
     elif suite == "update":
         need(set(data) == metrics | {"checks", "checks_sha256", "exit_code", "passed",
                                      "payload_verified"}, "unexpected update output")
-        ci_update.validate_update(data, plan["version"], kind=plan["kind"])
+        ci_update.validate_update(data, plan["version"], kind=plan["kind"],
+                                  expected=plan["expectations"][case["id"]])
     else:
         stock = case["stock"]
+        expected = plan["expectations"][case["id"]]
         need(set(data) == metrics | {"stock", "exit_code", "passed", "checks"}
              and data["stock"] == stock and type(data["exit_code"]) is int
-             and data["exit_code"] == 0 and data["passed"] == migrate.CASES[stock][2],
+             and data["exit_code"] == 0 and data["passed"] == expected["count"],
              "invalid upgrade result")
         label = migrate.label(stock, plan["version"])
         text = "".join(data["checks"]) + f"{label}: {data['passed']} passed, 0 failed\n"
-        need(migrate.check_log(text, stock, plan["version"]) == data["checks"],
+        need(migrate.check_log(text, stock, plan["version"], expected=expected) == data["checks"],
              "bad upgrade evidence")
     return dict(id=case["id"], result="PASS", passed=data["passed"], seconds=data["seconds"])
 
@@ -124,6 +126,10 @@ def execute(folder, plan, m, base, case, progress, runner=""):
     work = source/"work"
     fetch_source(source, m, suite == "migration")
     if suite != "virtual":
+        checks = ci_plan.load_expectations(source)
+        need(ci_plan.select_expectations(checks, plan["cases"]) == plan["expectations"],
+             "plan differs from source expectations")
+        expected = plan["expectations"][case["id"]]
         migrate.fetch(base+"r1.tar", folder/"r1.tar", 256*1024**2, m["bundle"])
         migrate.unpack(folder/"r1.tar", folder/"r1", m)
     if suite in ("migration", "jump"):
@@ -139,7 +145,7 @@ def execute(folder, plan, m, base, case, progress, runner=""):
         data = dict(stock=stock)
         progress["stage"] = "suite"
         try:
-            migrate.execute(folder, folder/filename, m["version"], data)
+            migrate.execute(folder, folder/filename, m["version"], data, expected=expected)
         finally:
             progress["passed"] = data.get("passed", 0)
         return data, None
@@ -158,7 +164,7 @@ def execute(folder, plan, m, base, case, progress, runner=""):
                  "diagnostic changed the original capture plan")
         return ci_virtual.run(source, work, case["model"], expected=expected), expected
     need(suite == "update", "unknown suite")
-    return ci_update.run_update(source, work, folder/"r1", m, descriptor), None
+    return ci_update.run_update(source, work, folder/"r1", m, descriptor, expected=expected), None
 
 
 def aggregate(directory, plan, workflow, run_id, attempt):

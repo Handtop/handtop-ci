@@ -17,18 +17,14 @@ HISTORIC = "0d7ee0629ca22b9803dc194208ee5b80d8fe2cad"
 KEY_SHA = "95c524cec0d8516a8dfb1a8167df0540a361c1c70ce92b560d8cfaf81fab6684"
 FPR = "EF04B02F6569FB6FC8EAF9C5F5962C429E9C69FF"
 BRIDGE = "2db2da51361b47b7b3044f6e9988b083c362456f10e0f350914ddb6ee87ae4fb"
-# Image date, compressed image SHA-256, number and digest of the ordered PASS lines.
-# For the digest, replace the forward version with @candidate and retain line feeds.
+# Image date and compressed image SHA-256.
 IMAGES = {
-    "v0.4.0": ("20261112", "ab61303d49dff6b77d5131f80630b5d2d8dd3883c67b0286b14265ae59b00d32",
-               65, "262d2ec88263a470794cc900c9d4780c9d69d0843a83c7717ad126c006ddad92"),
-    "v0.4.1": ("20261118", "8290e50d26df41f5039f7c0864bd0472a56d80ddc2ed817ff34f684151a8af01",
-               64, "320ad66f597c1dbd98192d2b0a7e83bce3e73bd218432aa956d705a1379bd35c"),
+    "v0.4.0": ("20261112", "ab61303d49dff6b77d5131f80630b5d2d8dd3883c67b0286b14265ae59b00d32"),
+    "v0.4.1": ("20261118", "8290e50d26df41f5039f7c0864bd0472a56d80ddc2ed817ff34f684151a8af01"),
 }
 JUMP = "v0.6.3"
 CASES = {**IMAGES, JUMP: (
-    "20261217", "90504ac436c261987f0e68aadfa78d494d06d2a5bdf4094d253d8412e54d0443",
-    21, "0000c1cc65dbeba0d6b52b75fd230b62d738d5bf072a840d027ad59a0a3e7912")}
+    "20261217", "90504ac436c261987f0e68aadfa78d494d06d2a5bdf4094d253d8412e54d0443")}
 SHA = r"[0-9a-f]{64}"
 COMMIT = r"[0-9a-f]{40}"
 ID = r"ci-[0-9a-f]{32}"
@@ -128,21 +124,33 @@ def label(stock, version):
     return f"{image_name(stock)} to {version}" if stock == JUMP else stock
 
 
-def check_log(text, stock, version):
-    _, _, count, expected = CASES[stock]
+def pilot_expectation(stock):
+    """Frozen for the legacy migration workflow. Candidate jobs use their saved plan."""
+    count, digest = {
+        "v0.4.0": (65, "262d2ec88263a470794cc900c9d4780c9d69d0843a83c7717ad126c006ddad92"),
+        "v0.4.1": (64, "320ad66f597c1dbd98192d2b0a7e83bce3e73bd218432aa956d705a1379bd35c"),
+        "v0.6.3": (21, "0000c1cc65dbeba0d6b52b75fd230b62d738d5bf072a840d027ad59a0a3e7912"),
+    }[stock]
+    return dict(count=count, sha256=digest)
+
+
+def check_log(text, stock, version, *, expected):
+    count = expected["count"]
     lines = text.splitlines(keepends=True)
     need(lines and lines[-1] == f"{label(stock, version)}: {count} passed, 0 failed\n" and
          not any(re.match(r"^(FAIL|SKIP|SKIPPED)\b", s) for s in lines), "missing test summary")
-    passed = [s for s in lines if s.startswith("PASS: ")]
+    passed = [s for s in lines if s.startswith("PASS:")]
     target = (f"PASS: Handtop's packages at {version} (forward again)\n" if stock == JUMP
               else f"PASS: Handtop at {version}\n")
     need(target in passed and len(passed) == count, "version or count")
+    need(all(re.fullmatch(r"PASS: [^\n\r]+\n", s) and "@candidate" not in s for s in passed),
+         "malformed upgrade assertion")
     normalized = "".join(passed).replace(version, "@candidate")
-    need(hashlib.sha256(normalized.encode()).hexdigest() == expected, "assertions changed")
+    need(hashlib.sha256(normalized.encode()).hexdigest() == expected["sha256"], "assertions changed")
     return passed
 
 
-def execute(work, image, version, report):
+def execute(work, image, version, report, *, expected):
     command = [
         "sudo", "-n", "systemd-run", "--wait", "--pipe", "--quiet", "--collect",
         "-p", "CPUAccounting=yes", "-p", "MemoryAccounting=yes", "-p", "RuntimeMaxSec=2700",
@@ -176,7 +184,7 @@ exit "$rc"
     report.update(cpu_seconds=int(match[1])/1e6, peak_mib=round(int(match[2])/2**20, 2))
     need(not run("sudo", "-n", "losetup", "-ln", "-O", "BACK-FILE").count(str(work)),
          "loop still attached")
-    report["checks"] = check_log(text[:match.start()], report["stock"], version)
+    report["checks"] = check_log(text[:match.start()], report["stock"], version, expected=expected)
 
 
 def main():
@@ -221,7 +229,7 @@ def main():
         need((work/"checksum").read_text().split() == [image_sha, name], "image sidecar")
         fetch(base, work/name, 1024**3, image_sha)
         report["stage"] = "jump" if stock == JUMP else "migration"
-        execute(work, work/name, m["version"], report)
+        execute(work, work/name, m["version"], report, expected=pilot_expectation(stock))
         report.update(result="PASS", stage="complete")
     except Exception:
         # Raw package and child-process output may contain local paths.

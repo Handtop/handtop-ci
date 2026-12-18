@@ -12,6 +12,8 @@ The [jump test](https://github.com/Handtop/handtop/blob/main/tools/jump-test.sh)
 
 Each CI prerelease has a unique build ID. Its manifest identifies the source commit, archive commit, candidate version and SHA-256 digests of the package archive and every file inside it. A development trial covers one declared image. Trials and earlier migration pilots cannot qualify a product release.
 
+Update, Jump and migration jobs check the saved plan against `tools/ci-expectations.json` at the Handtop source commit before running. The runner and collector each verify the count and SHA-256 digest of the ordered, version-normalized passing assertions. Review changes to these expectations alongside the tests in Handtop.
+
 The candidate workflow runs by explicit dispatch with a build ID and the SHA-256 digest of the saved plan. Pull requests do not trigger it. Each job checks the inputs it uses. The results include coverage, timing and resource use. Failure reports give the last stage and progress when available. Virtual encrypts verified screenshots for the build operator before upload. Raw logs and private keys stay off the public site.
 
 For a single-image development trial, `virtual_only` runs the Virtual diagnostic separately. Its optional `virtual_runner` input accepts a reviewed Handtop commit that changes only the executable `tools/virtual-test.sh`. The model dimensions and full capture list must match the original plan. Reports record the test revision separately from the image source. Partial diagnostics never produce a candidate verdict.

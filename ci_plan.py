@@ -27,6 +27,43 @@ def matches(pattern, value):
     return isinstance(value, str) and re.fullmatch(pattern, value) is not None
 
 
+def _check_expectations(checks):
+    need(type(checks) is dict and checks, "missing test expectations")
+    for name, rule in checks.items():
+        need(matches(rf"update-{IDENTIFIER}|jump-v[0-9]+\.[0-9]+\.[0-9]+", name)
+             or name in {f"migration-{v}" for v in MIGRATIONS}, "unknown expectation")
+        need(type(rule) is dict and set(rule) == {"count", "sha256"}
+             and type(rule["count"]) is int and 1 <= rule["count"] <= 4096
+             and matches(SHA256, rule["sha256"]), "invalid test expectation")
+
+
+def load_expectations(repo):
+    """Read data from the verified source checkout without executing its code."""
+    def unique(pairs):
+        result = dict(pairs)
+        need(len(result) == len(pairs), "duplicate expectation field")
+        return result
+
+    path = repo.absolute() / "tools/ci-expectations.json"
+    need(path.resolve() == path and path.is_file() and 0 < path.stat().st_size <= 65536,
+         "invalid expectations file")
+    data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+    need(type(data) is dict and set(data) == {"schema", "checks"}
+         and type(data["schema"]) is int and data["schema"] == 1, "bad expectations schema")
+    _check_expectations(data["checks"])
+    return data["checks"]
+
+
+def select_expectations(checks, cases):
+    """Policy chooses coverage. The source may also cover dormant migrations and other platforms."""
+    _check_expectations(checks)
+    required = [case["id"] for case in cases if case["suite"] != "virtual"]
+    need(all(name in checks for name in required), "missing required test expectation")
+    need(all(not name.startswith("jump-") or name in required for name in checks),
+         "unexpected jump expectation")
+    return {name: checks[name].copy() for name in required}
+
+
 def selected_migrations(policy="current", reason="release", affected=()):
     """Only the reviewed, verified replacement can retire routine migrations."""
     need(policy in ("current", "replacement-verified"), "unknown bridge policy")
@@ -87,8 +124,8 @@ def check_platforms(platforms, kind="release"):
             need(len(models) == len(models[ref["model"]]) == 1, "test needs one reference image")
 
 
-def make_plan(*, build_id, source, version, manifest, platforms, kind="release", policy="current",
-              reason="release", affected=(), jump="v0.6.3", starts=None):
+def make_plan(*, build_id, source, version, manifest, platforms, expectations, kind="release",
+              policy="current", reason="release", affected=(), jump="v0.6.3", starts=None):
     """manifest binds r1 and platforms bind the image and root inputs.
 
     'candidate' may be null for planning before export. A job using the root
@@ -120,9 +157,10 @@ def make_plan(*, build_id, source, version, manifest, platforms, kind="release",
             cases.append(dict(id=f"virtual-{platform}-{model}", suite="virtual",
                               platform=platform, model=model, stock=""))
     need(len({c["id"] for c in cases}) == len(cases), "case ID collision")
-    return dict(schema=1, kind=kind, build_id=build_id, source=source, version=version, manifest=manifest,
+    return dict(schema=2, kind=kind, build_id=build_id, source=source, version=version, manifest=manifest,
                 platforms=deepcopy(platforms), starts=starts.copy(), policy=policy, reason=reason,
-                affected=sorted(affected), jump=jump, cases=cases)
+                affected=sorted(affected), jump=jump, cases=cases,
+                expectations=select_expectations(expectations, cases))
 
 
 def validate(plan, expected_sha):
@@ -130,7 +168,7 @@ def validate(plan, expected_sha):
     need(type(plan) is dict and matches(SHA256, expected_sha)
          and digest(plan) == expected_sha, "untrusted plan")
     fields = {"build_id", "kind", "source", "version", "manifest", "platforms", "starts", "policy",
-              "reason", "affected", "jump"}
+              "reason", "affected", "jump", "expectations"}
     need(set(plan) == fields | {"schema", "cases"} and type(plan["schema"]) is int,
          "bad plan fields")
     need(make_plan(**{key: plan[key] for key in fields}) == plan, "bad plan or required cases")

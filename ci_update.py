@@ -13,9 +13,6 @@ import tempfile
 import time
 
 
-# Reviewed ordered assertions. Normalize only the candidate version, retaining +t2.
-COUNT = 102
-CHECKS_SHA256 = "f47f8662a703bd57b151648ce4375343e2515936770c76b4d19a803a66147ffe"
 ANCHOR = 'HANDTOP_FFMPEG_PKGS="$SRC_WORK/pkg-ffmpeg" "$TOP/build/09b-packages.sh"\n'
 VERIFY = ('python3 -IB "$CI_VERIFIER" "$SRC_WORK/rootfs" "$ROOTFS" '
           '"$WORK/pkg/packages.txt" "$SRC_WORK/Packages"\n')
@@ -45,34 +42,35 @@ def build_stamp(kind, version):
     return match[1]
 
 
-def validate_update(report, version, kind="release"):
-    """Recheck ordered evidence using the collector's expected version and build kind."""
+def validate_update(report, version, kind="release", *, expected):
+    """Check the ordered evidence against the saved plan for this build."""
     build_stamp(kind, version)
     need(type(report) is dict and {"checks", "passed", "exit_code", "payload_verified",
                                    "checks_sha256"} <= report.keys(), "missing Update evidence")
     lines = report["checks"]
     need(type(report["passed"]) is int and
-         report["passed"] == COUNT and type(report["exit_code"]) is int and
+         report["passed"] == expected["count"] and type(report["exit_code"]) is int and
          report["exit_code"] == 0 and report["payload_verified"] is True and
-         isinstance(lines, list) and len(lines) == COUNT, "invalid Update evidence")
+         isinstance(lines, list) and len(lines) == report["passed"], "invalid Update evidence")
     need(all(isinstance(s, str) and re.fullmatch(r"PASS: [^\n\r]+\n", s)
              and "@candidate" not in s for s in lines), "malformed Update assertion")
+    # Keep the test package suffix (+t2) when normalizing the candidate version.
     normalized = "".join(lines).replace("Handtop at " + version, "Handtop at @candidate")
-    need(hashlib.sha256(normalized.encode()).hexdigest() == CHECKS_SHA256 ==
+    need(hashlib.sha256(normalized.encode()).hexdigest() == expected["sha256"] ==
          report["checks_sha256"], "Update assertions changed")
     return True
 
 
-def parse_log(text, version, kind="release"):
+def parse_log(text, version, kind="release", *, expected):
     lines = text.splitlines(keepends=True)
-    need(lines and lines[-1] == f"update-test: {COUNT} passed, 0 failed\n" and
+    need(lines and lines[-1] == f"update-test: {expected['count']} passed, 0 failed\n" and
          lines.count(VERIFIED + "\n") == 1 and
          not any(re.match(r"^(FAIL|SKIP|SKIPPED)\b", s) for s in lines),
          "incomplete Update suite")
-    checks = [s for s in lines if s.startswith("PASS: ")]
-    result = dict(checks=checks, checks_sha256=CHECKS_SHA256, passed=len(checks),
+    checks = [s for s in lines if s.startswith("PASS:")]
+    result = dict(checks=checks, checks_sha256=expected["sha256"], passed=len(checks),
                   exit_code=0, payload_verified=True)
-    validate_update(result, version, kind)
+    validate_update(result, version, kind, expected=expected)
     return result
 
 
@@ -237,13 +235,13 @@ def check_source(source, manifest):
 
 class UpdateFailure(ValueError):
     """A fixed stage and a count are safe to include in a failed report."""
-    def __init__(self, stage, text):
+    def __init__(self, stage, text, limit):
         self.stage = stage
-        self.passed = min(COUNT, len(re.findall(r"^PASS: ", text, re.M)))
+        self.passed = min(limit, len(re.findall(r"^PASS: ", text, re.M)))
         super().__init__("Update " + stage + " failed")
 
 
-def run_update(source, work, r1, manifest, descriptor):
+def run_update(source, work, r1, manifest, descriptor, *, expected):
     """Run after ci_root.prepare and extraction of the verified r1 archive."""
     source, work, r1 = (Path(p).resolve(strict=True) for p in (source, work, r1))
     need(platform.machine() == "aarch64" and (work/"rootfs").is_dir() and
@@ -285,14 +283,15 @@ exit "$rc"
         stream.seek(0)
         text = stream.read().decode(errors="replace")
     if proc.returncode:
-        raise UpdateFailure("suite", text)
+        raise UpdateFailure("suite", text, expected["count"])
     resources = re.search(r"^RESOURCES (\d+) (\d+)\n\Z", text, re.M)
     if not resources or {p.name for p in scratch.iterdir()} != {"suite.sh"}:
-        raise UpdateFailure("accounting", text)
+        raise UpdateFailure("accounting", text, expected["count"])
     try:
-        result = parse_log(text[:resources.start()], manifest["version"], manifest["kind"])
+        result = parse_log(text[:resources.start()], manifest["version"], manifest["kind"],
+                           expected=expected)
     except ValueError:
-        raise UpdateFailure("evidence", text) from None
+        raise UpdateFailure("evidence", text, expected["count"]) from None
     result.update(seconds=round(time.monotonic()-start, 2), cpu_seconds=int(resources[1])/1e6,
                   peak_mib=round(int(resources[2])/2**20, 2), disk_used_mib=(disk-low)//2**20)
     return result
