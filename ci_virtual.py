@@ -17,9 +17,10 @@ FIELDS = METRICS | {"model", "passed", "screen_sha256", "report_sha256"}
 
 
 class VirtualFailure(ValueError):
-    """Only report a fixed stage and the number of complete verified themes."""
+    """Only report verified counts, planned identifiers and fixed failure categories."""
 
-    def __init__(self, stage, passed=0):
+    def __init__(self, stage, passed=0, issues=()):
+        self.issues = tuple(issues)
         self.stage = stage
         self.passed = passed
         super().__init__("Virtual " + stage + " failed")
@@ -120,7 +121,42 @@ def _digests(folder, expected, reports, size):
     return shots, checks
 
 
-def _completed(folder, model, names, size):
+def _issue(folder, report, captures):
+    # Names come only from --list. Never include a line or identifier read from a log.
+    path = folder / report
+    theme = report.split("/")[1]
+    item = {"theme": theme, "reason": "invalid-output"}
+    if path.resolve(strict=True) != path or not path.is_file() or path.stat().st_size > 65536:
+        return item
+    views = {line[11:-4] for line in captures}
+    last = None
+    for line in path.read_text(errors="replace").splitlines():
+        if line in captures:
+            last = line[11:-4]
+        elif line.startswith("Oversized ") and last in views:
+            return dict(item, view=last, reason="oversized")
+        elif line.startswith("Session did not finish (status "):
+            return dict(item, reason="session-incomplete")
+        elif line.startswith("Failed "):
+            view, sep, detail = line[7:].partition(": ")
+            if not sep or view not in views:
+                continue
+            reason = "capture"
+            if detail.startswith("no measurable window in time:"):
+                reason = "no-window"
+            elif detail == "window sizes did not settle in time":
+                reason = "unstable-window"
+            elif " exited before capture completed (status " in detail:
+                reason = "app-exit"
+            elif detail.startswith(("screenshot dimensions", "grim did not produce")):
+                reason = "bad-png"
+            elif "timed out after" in detail:
+                reason = "command-timeout"
+            return dict(item, view=view, reason=reason)
+    return item
+
+
+def _completed(folder, model, names, size, issues=None):
     """Diagnostic count only. A failed session never supplies release evidence."""
     completed = 0
     for report, lines in _groups(model, names).items():
@@ -131,6 +167,11 @@ def _completed(folder, model, names, size):
                 continue
             _digests(folder, shots, {report:lines}, size)
         except (OSError, RuntimeError, ValueError):
+            if issues is not None and len(issues) < 16:
+                try:
+                    issues.append(_issue(folder, report, lines))
+                except (OSError, RuntimeError, ValueError):
+                    issues.append(dict(theme=report.split("/")[1], reason="unreadable-output"))
             continue
         completed += 1
     return completed
@@ -195,4 +236,6 @@ def run(source, work, model, *, expected=None):
     except (OSError, ValueError, sp.SubprocessError) as exc:
         if isinstance(exc, VirtualFailure):
             stage = exc.stage
-        raise VirtualFailure(stage, _completed(folder, model, names, size)) from None
+        issues = []
+        passed = _completed(folder, model, names, size, issues)
+        raise VirtualFailure(stage, passed, issues) from None

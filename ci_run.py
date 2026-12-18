@@ -167,8 +167,22 @@ STAGES = ("inputs", "root-prepare", "suite", "accounting", "evidence")
 def failure(row, progress, error):
     stage = getattr(error, "stage", progress["stage"])
     count = getattr(error, "passed", progress["passed"])
-    return dict(row, result="FAIL", stage=stage if stage in STAGES else "suite",
-                passed=count if type(count) is int and 0 <= count < 10**6 else 0)
+    report = dict(row, result="FAIL", stage=stage if stage in STAGES else "suite",
+                  passed=count if type(count) is int and 0 <= count < 10**6 else 0)
+    if isinstance(error, ci_virtual.VirtualFailure) and error.issues:
+        report["virtual_issues"] = list(error.issues)
+    return report
+
+
+def dispatch_matrix(plan, selection):
+    """Keep the signed-off plan and its digest intact during a partial diagnostic."""
+    matrix = ci_plan.matrix(plan)
+    if selection == "0":
+        return matrix
+    need(selection == "1" and plan["kind"] == "test", "expected a development trial")
+    cases = [c for c in matrix["include"] if c["suite"] == "virtual"]
+    need(len(cases) == 1, "expected one virtual case")
+    return {"include": cases}
 
 
 def main(op):
@@ -183,11 +197,14 @@ def main(op):
     except Exception:
         print("::error::Input verification failed before any suite ran.")
         raise
+    selection = os.environ.get("VIRTUAL_ONLY", "0")
+    matrix = dispatch_matrix(plan, selection)
     if op == "matrix":
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-            print("cases=" + json.dumps(ci_plan.matrix(plan), separators=(",", ":")), file=output)
+            print("cases=" + json.dumps(matrix, separators=(",", ":")), file=output)
     elif op == "case":
         case = select(plan, os.environ["CASE_ID"])
+        need(case in matrix["include"], "case outside dispatch")
         row = binding(plan, case, workflow, run_id, attempt)
         progress = dict(stage="inputs", passed=0)
         try:
@@ -205,6 +222,7 @@ def main(op):
             raise
         Path("report.json").write_text(json.dumps(full))
     elif op == "summary":
+        need(selection == "0", "partial diagnostics cannot summarize a candidate")
         data = aggregate(Path("reports"), plan, workflow, run_id, attempt)
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
             out.write(ci_render.summary(data))

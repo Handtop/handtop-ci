@@ -1,4 +1,5 @@
 name: Candidate checks
+run-name: ${{ inputs.virtual_only && 'Virtual diagnostic (partial)' || 'Candidate checks' }}
 on:
   workflow_dispatch:
     inputs:
@@ -11,6 +12,10 @@ on:
       created_at:
         required: true
         type: string
+      virtual_only:
+        description: Run only Virtual on a single-image development trial
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,6 +24,7 @@ env:
   BUILD_ID: ${{ inputs.build_id }}
   PLAN_SHA256: ${{ inputs.plan_sha256 }}
   BUILD_CREATED_AT: ${{ inputs.created_at }}
+  VIRTUAL_ONLY: ${{ inputs.virtual_only && '1' || '0' }}
 
 jobs:
   plan:
@@ -79,7 +85,7 @@ jobs:
 
   summary:
     name: Candidate summary
-    if: always() && needs.plan.result == 'success'
+    if: always() && needs.plan.result == 'success' && !inputs.virtual_only
     needs: [plan, checks]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
