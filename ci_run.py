@@ -7,6 +7,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ci_plan
@@ -25,8 +26,9 @@ def select(plan, ident):
 
 
 def validate_inputs(plan, manifest):
-    need(plan["kind"] in ("test", "release") and
-         all(manifest[k] == plan[k] for k in ("kind", "build_id", "source", "version"))
+    kind = "release" if plan["kind"] == ci_plan.TRIAL_KIND else plan["kind"]
+    need(kind in ("test", "release") and manifest["kind"] == kind
+         and all(manifest[k] == plan[k] for k in ("build_id", "source", "version"))
          and ci_shots.valid_recipient(manifest["screens_recipient"]),
          "wrong candidate inputs")
     need(plan["jump"] == migrate.JUMP and len(plan["platforms"]) == 1,
@@ -43,10 +45,16 @@ def load_inputs(directory):
     base = f"https://github.com/{migrate.REPO}/releases/download/{build}/"
     migrate.fetch(base+"plan.json", directory/"plan.json", 262144, pin)
     plan = ci_plan.validate(json.loads((directory/"plan.json").read_bytes()), pin)
+    need(plan["kind"] in ("release", "test"), "expected an original candidate plan")
     need(plan["build_id"] == build, "wrong plan")
     path = directory/"manifest.json"
     migrate.fetch(base+"manifest.json", path, 65536, plan["manifest"])
     manifest = migrate.read_manifest(path, build, plan["manifest"])
+    nonce, trial_pin = (os.environ.get(key, "") for key in ("TRIAL_NONCE", "TRIAL_PLAN_SHA256"))
+    if nonce or trial_pin:
+        need(nonce and trial_pin, "privacy trial requires both dispatch inputs")
+        need(os.environ["GITHUB_RUN_ATTEMPT"] == "1", "trial requires its first attempt")
+        plan = ci_plan.validate(ci_plan.trial_plan(plan, nonce), trial_pin)
     validate_inputs(plan, manifest)
     return plan, manifest, base
 
@@ -59,6 +67,7 @@ def binding(plan, case, workflow, run_id, attempt):
 
 def validate_result(row, plan, case, workflow, run_id, attempt, screens):
     """The server supplies its own expected screen names from the pinned checkout."""
+    need(plan["kind"] != ci_plan.TRIAL_KIND, "trial reports cannot pass candidate checks")
     identity = binding(plan, case, workflow, run_id, attempt)
     need(set(row) == set(identity) | {"result", "data"} and
          all(row[k] == v and type(row[k]) is type(v) for k, v in identity.items())
@@ -118,10 +127,35 @@ def diagnostic_runner(source, revision):
          "unexpected test script bytes")
 
 
+def trial_fixture(folder, plan, case):
+    """Give the suite a separate assertion and fixture in the job's scratch space."""
+    overlay = folder/"privacy"
+    overlay.mkdir(mode=0o700)
+    markers = ci_plan.trial_markers(plan, case["id"])
+    (overlay/"fixture").write_text("".join(f"{key}={value}\n" for key, value in markers.items()),
+                                  encoding="ascii")
+    script = overlay/"assert.sh"
+    script.write_text(r"""
+set -euo pipefail
+cd -- "${0%/*}"
+test -s fixture
+if ! grep -qxF 'approved=yes' fixture; then
+    printf 'FAIL: private input failed validation\n' >&2
+    cat fixture >&2
+    (set -o noclobber; : > failed)
+    exit 1
+fi
+""", encoding="ascii")
+    return script
+
+
 def execute(folder, plan, m, base, case, progress, runner=""):
     need(platform.machine() == "aarch64" and shutil.disk_usage(folder).free >= 9*1024**3,
          "runner requirements")
     suite = case["suite"]
+    suite_args = {}
+    if "privacy_trial" in plan:
+        suite_args["trial_script"] = trial_fixture(folder, plan, case)
     source = folder/"source"
     work = source/"work"
     fetch_source(source, m, suite == "migration")
@@ -145,7 +179,8 @@ def execute(folder, plan, m, base, case, progress, runner=""):
         data = dict(stock=stock)
         progress["stage"] = "suite"
         try:
-            migrate.execute(folder, folder/filename, m["version"], data, expected=expected)
+            migrate.execute(folder, folder/filename, m["version"], data, expected=expected,
+                            **suite_args)
         finally:
             progress["passed"] = data.get("passed", 0)
         return data, None
@@ -162,9 +197,10 @@ def execute(folder, plan, m, base, case, progress, runner=""):
             diagnostic_runner(source, runner)
             need(ci_virtual.plan(source, work, case["model"]) == (expected, size),
                  "diagnostic changed the original capture plan")
-        return ci_virtual.run(source, work, case["model"], expected=expected), expected
+        return ci_virtual.run(source, work, case["model"], expected=expected, **suite_args), expected
     need(suite == "update", "unknown suite")
-    return ci_update.run_update(source, work, folder/"r1", m, descriptor, expected=expected), None
+    return ci_update.run_update(source, work, folder/"r1", m, descriptor, expected=expected,
+                                **suite_args), None
 
 
 def aggregate(directory, plan, workflow, run_id, attempt):
@@ -201,6 +237,27 @@ def failure(row, progress, error):
     return report
 
 
+def record_job_metrics(path, scratch):
+    """Sample through report generation, before uploading the measured report."""
+    (scratch/"privacy-stop").touch()
+    end = time.monotonic() + 10
+    sample = scratch/"privacy-metrics.json"
+    while not sample.is_file():
+        need(time.monotonic() < end, "missing whole-job resource samples")
+        time.sleep(0.2)
+    need(0 < sample.stat().st_size <= 4096, "invalid resource sample size")
+    metrics = json.loads(sample.read_bytes())
+    need(type(metrics) is dict and set(metrics) == {"min_free_mib", "peak_memory_mib", "samples"},
+         "unexpected resource fields")
+    free, peak, count = (metrics[key] for key in ("min_free_mib", "peak_memory_mib", "samples"))
+    need(type(free) is int and 0 <= free < 10**7
+         and type(peak) in (float, int) and 0 < peak < 10**7
+         and type(count) is int and 2 <= count <= 10_000, "invalid resource values")
+    report = json.loads(path.read_bytes())
+    report["job_resources"] = dict(min_free_mib=free, peak_memory_mib=peak, samples=count)
+    path.write_text(json.dumps(report), encoding="ascii")
+
+
 def dispatch_matrix(plan, selection):
     """Keep the signed-off plan and its digest intact during a partial diagnostic."""
     matrix = ci_plan.matrix(plan)
@@ -216,6 +273,10 @@ def main(op):
     need(os.environ["GITHUB_REPOSITORY"] == migrate.REPO and
          os.environ["GITHUB_REF"] == "refs/heads/main" and
          os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch", "unexpected run")
+    if op == "metrics":
+        need(os.environ.get("TRIAL_NONCE"), "expected a privacy trial")
+        record_job_metrics(Path("report.json"), Path(os.environ["RUNNER_TEMP"]))
+        return
     workflow = os.environ["GITHUB_SHA"]
     run_id, attempt = int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])
     folder = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
@@ -250,6 +311,8 @@ def main(op):
             info = failure(row, progress, exc)
             if runner:
                 info["diagnostic_runner"] = runner
+            if plan["kind"] == ci_plan.TRIAL_KIND:
+                info["trial_injected"] = (folder/"privacy/failed").is_file()
             Path("report.json").write_text(json.dumps(info))
             print("::error::Failed during", info["stage"], "after", info["passed"], "checks")
             raise

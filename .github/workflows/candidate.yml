@@ -1,5 +1,5 @@
 name: Candidate checks
-run-name: ${{ inputs.virtual_only && 'Virtual diagnostic (partial)' || 'Candidate checks' }}
+run-name: ${{ inputs.trial_nonce != '' && 'Privacy trial' || inputs.virtual_only && 'Virtual diagnostic (partial)' || 'Candidate checks' }}
 on:
   workflow_dispatch:
     inputs:
@@ -20,6 +20,14 @@ on:
         description: Optional Handtop commit changing only tools/virtual-test.sh for a Virtual diagnostic
         type: string
         default: ''
+      trial_nonce:
+        description: Nonce from the reviewed privacy-trial launcher
+        type: string
+        default: ''
+      trial_plan_sha256:
+        description: Digest of the derived v0.6.4 privacy-trial plan
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -30,6 +38,8 @@ env:
   BUILD_CREATED_AT: ${{ inputs.created_at }}
   VIRTUAL_ONLY: ${{ inputs.virtual_only && '1' || '0' }}
   VIRTUAL_RUNNER: ${{ inputs.virtual_runner }}
+  TRIAL_NONCE: ${{ inputs.trial_nonce }}
+  TRIAL_PLAN_SHA256: ${{ inputs.trial_plan_sha256 }}
 
 jobs:
   plan:
@@ -55,6 +65,47 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.cases) }}
     steps:
+      - name: Start whole-job resource sampling
+        if: inputs.trial_nonce != ''
+        run: |
+          python3 -IB - >"$RUNNER_TEMP/privacy-sampler.log" 2>&1 <<'PY' &
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import time
+
+          scratch = Path(os.environ["RUNNER_TEMP"])
+          paths = ("/", os.environ["GITHUB_WORKSPACE"], scratch)
+          free = min(shutil.disk_usage(path).free for path in paths)
+          peak = 0
+          count = 0
+          while True:
+              ending = (scratch/"privacy-stop").exists()
+              free = min(free, *(shutil.disk_usage(path).free for path in paths))
+              memory = {}
+              for line in Path("/proc/meminfo").read_text().splitlines():
+                  name, value = line.split(":", 1)
+                  if name in ("MemTotal", "MemAvailable"):
+                      memory[name] = int(value.split()[0])
+              peak = max(peak, memory["MemTotal"] - memory["MemAvailable"])
+              count += 1
+              if count == 1:
+                  (scratch/"privacy-ready").touch()
+              if ending:
+                  break
+              time.sleep(1)
+          pending = scratch/"privacy-metrics.new"
+          pending.write_text(json.dumps(dict(min_free_mib=free//2**20,
+                                             peak_memory_mib=round(peak/1024, 2),
+                                             samples=count)))
+          pending.replace(scratch/"privacy-metrics.json")
+          PY
+          for ((i=0; i<50; i++)); do
+            [[ ! -f "$RUNNER_TEMP/privacy-ready" ]] || exit 0
+            sleep 0.2
+          done
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -72,6 +123,9 @@ jobs:
         env:
           CASE_ID: ${{ matrix.id }}
         run: python3 -IB ci_run.py case
+      - name: Record whole-job resource measurements
+        if: always() && inputs.trial_nonce != '' && hashFiles('report.json') != ''
+        run: python3 -IB ci_run.py metrics
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: success() && matrix.suite == 'virtual'
         with:

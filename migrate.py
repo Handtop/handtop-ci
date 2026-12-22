@@ -150,7 +150,7 @@ def check_log(text, stock, version, *, expected):
     return passed
 
 
-def execute(work, image, version, report, *, expected):
+def execute(work, image, version, report, *, expected, trial_script=""):
     command = [
         "sudo", "-n", "systemd-run", "--wait", "--pipe", "--quiet", "--collect",
         "-p", "CPUAccounting=yes", "-p", "MemoryAccounting=yes", "-p", "RuntimeMaxSec=2700",
@@ -161,11 +161,15 @@ export HANDTOP_TEST_ARCHIVE="$1/r1" HANDTOP_ARCHIVE_TREE="$1/apt"
 export PYTHONDONTWRITEBYTECODE=1
 bash "$3" "$2"
 rc=$?
+if [[ $rc == 0 && -n $4 ]]; then
+    bash "$4"
+    rc=$?
+fi
 cg=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)
 echo "RESOURCES $(awk '/^usage_usec/ {print $2}' "$cg/cpu.stat") $(cat "$cg/memory.peak")"
 exit "$rc"
 """, "bridge", work, image,
-        "tools/jump-test.sh" if report["stock"] == JUMP else "tools/migrate-test.sh"]
+        "tools/jump-test.sh" if report["stock"] == JUMP else "tools/migrate-test.sh", trial_script]
     log = work / "migration.log"
     start = time.monotonic()
     disk = shutil.disk_usage(work).free

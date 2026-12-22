@@ -190,6 +190,9 @@ set -eu
 cd "$1"
 export WORK="$2" LC_ALL=C PYTHONDONTWRITEBYTECODE=1
 bash tools/virtual-test.sh --model "$3" --all-themes >/dev/null
+if [[ -n $4 ]]; then
+    bash "$4"
+fi
 echo SUITE_COMPLETE
 cg=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)
 awk '/^usage_usec/ {print $2}' "$cg/cpu.stat"
@@ -197,11 +200,11 @@ cat "$cg/memory.peak"
 """
 
 
-def _execute(source, work, model):
+def _execute(source, work, model, *, trial_script=""):
     command = ["sudo", "-n", "systemd-run", "--wait", "--pipe", "--quiet", "--collect",
                "-p", "CPUAccounting=yes", "-p", "MemoryAccounting=yes", "-p", "RuntimeMaxSec=2700",
                "unshare", "--mount", "--propagation", "private", "--", "/bin/bash",
-               "-c", _EXEC, "virtual", source, work, model]
+               "-c", _EXEC, "virtual", source, work, model, trial_script]
     free = low = shutil.disk_usage(work).free
     _require(free >= 1024**3, "insufficient Virtual scratch space")
     start = time.monotonic()
@@ -221,7 +224,7 @@ def _execute(source, work, model):
                 peak_mib=round(peak_bytes/2**20, 2), disk_used_mib=(free-low)//2**20)
 
 
-def run(source, work, model, *, expected=None):
+def run(source, work, model, *, expected=None, trial_script=""):
     """Return only checked hashes and resource counts. Keep session logs off public output."""
     source, work = Path(source).absolute(), Path(work).absolute()
     names, size = plan(source, work, model)
@@ -234,7 +237,8 @@ def run(source, work, model, *, expected=None):
              and not folder.exists() and not folder.is_symlink(), "unsafe or stale virtual inputs")
     stage = "suite"
     try:
-        metrics = _execute(source, work, model)
+        trial_args = {"trial_script": trial_script} if trial_script else {}
+        metrics = _execute(source, work, model, **trial_args)
         stage = "evidence"
         shots, checks = _inspect(folder, model, names, size)
         result = dict(model=model, passed=len(checks), screen_sha256=shots,

@@ -16,6 +16,10 @@ STOCK_PLATFORM, STOCK_MODEL = "h700", "rg35xx-h"
 SHA256 = r"[0-9a-f]{64}"
 IDENTIFIER = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+(?:\+[0-9]{12}\.g[0-9a-f]{7,40})?"
+TRIAL_BUILD = "ci-e22dddfddb6e498396000fa4d11a81ff"
+TRIAL_KIND = "privacy-trial"
+TRIAL_MODELS = {"rg35xx-h", "rg35xx-sp", "rg40xx-v", "rgcubexx"}
+TRIAL_NONCE = r"[0-9a-f]{32}"
 
 
 def need(condition, message):
@@ -125,15 +129,26 @@ def check_platforms(platforms, kind="release"):
 
 
 def make_plan(*, build_id, source, version, manifest, platforms, expectations, kind="release",
-              policy="current", reason="release", affected=(), jump="v0.6.3", starts=None):
+              policy="current", reason="release", affected=(), jump="v0.6.3", starts=None,
+              privacy_trial=None):
     """manifest binds r1 and platforms bind the image and root inputs.
 
     'candidate' may be null for planning before export. A job using the root
     must verify the descriptor against a trusted digest before execution.
     """
     need(matches(r"ci-[0-9a-f]{32}", build_id) and matches(SHA256, manifest), "invalid build identity")
-    check_version(kind, source, version)
-    check_platforms(platforms, kind)
+    trial = kind == TRIAL_KIND
+    if trial:
+        need(matches(TRIAL_NONCE, privacy_trial) and build_id == TRIAL_BUILD and version == "0.6.4"
+             and policy == "current" and reason == "release" and jump == "v0.6.3",
+             "invalid privacy trial")
+    else:
+        need(privacy_trial is None, "privacy trial field requires a trial plan")
+    check_version("release" if trial else kind, source, version)
+    check_platforms(platforms, "release" if trial else kind)
+    if trial:
+        need(set(platforms) == {STOCK_PLATFORM}
+             and set(platforms[STOCK_PLATFORM]["models"]) == TRIAL_MODELS, "wrong trial matrix")
     need(STOCK_PLATFORM in platforms, "missing upgrade platform")
     migrations = selected_migrations(policy, reason, affected)
     need(matches(r"v[0-9]+\.[0-9]+\.[0-9]+", jump) and jump not in MIGRATIONS,
@@ -157,10 +172,13 @@ def make_plan(*, build_id, source, version, manifest, platforms, expectations, k
             cases.append(dict(id=f"virtual-{platform}-{model}", suite="virtual",
                               platform=platform, model=model, stock=""))
     need(len({c["id"] for c in cases}) == len(cases), "case ID collision")
-    return dict(schema=2, kind=kind, build_id=build_id, source=source, version=version, manifest=manifest,
+    plan = dict(schema=2, kind=kind, build_id=build_id, source=source, version=version, manifest=manifest,
                 platforms=deepcopy(platforms), starts=starts.copy(), policy=policy, reason=reason,
                 affected=sorted(affected), jump=jump, cases=cases,
                 expectations=select_expectations(expectations, cases))
+    if trial:
+        plan["privacy_trial"] = privacy_trial
+    return plan
 
 
 def validate(plan, expected_sha):
@@ -169,10 +187,27 @@ def validate(plan, expected_sha):
          and digest(plan) == expected_sha, "untrusted plan")
     fields = {"build_id", "kind", "source", "version", "manifest", "platforms", "starts", "policy",
               "reason", "affected", "jump", "expectations"}
+    if plan.get("kind") == TRIAL_KIND:
+        fields.add("privacy_trial")
     need(set(plan) == fields | {"schema", "cases"} and type(plan["schema"]) is int,
          "bad plan fields")
     need(make_plan(**{key: plan[key] for key in fields}) == plan, "bad plan or required cases")
     return plan
+
+
+def trial_plan(plan, nonce):
+    need(plan["kind"] == "release", "expected the verified release candidate")
+    validate(plan, digest(plan))
+    trial = dict(plan, kind=TRIAL_KIND, privacy_trial=nonce)
+    return validate(trial, digest(trial))
+
+
+def trial_markers(plan, case_id):
+    need(plan["kind"] == TRIAL_KIND and matches(TRIAL_NONCE, plan["privacy_trial"])
+         and any(c["id"] == case_id for c in plan["cases"]), "unknown trial case")
+    suffix = hashlib.sha256((plan["privacy_trial"] + "/" + case_id).encode("ascii")).hexdigest()[:20]
+    return {"home": "/home/privacy-" + suffix, "host": "privacy-" + suffix + ".invalid",
+            "email": "privacy+" + suffix + "@example.invalid"}
 
 
 def matrix(plan):

@@ -241,7 +241,7 @@ class UpdateFailure(ValueError):
         super().__init__("Update " + stage + " failed")
 
 
-def run_update(source, work, r1, manifest, descriptor, *, expected):
+def run_update(source, work, r1, manifest, descriptor, *, expected, trial_script=""):
     """Run after ci_root.prepare and extraction of the verified r1 archive."""
     source, work, r1 = (Path(p).resolve(strict=True) for p in (source, work, r1))
     need(platform.machine() == "aarch64" and (work/"rootfs").is_dir() and
@@ -267,11 +267,15 @@ export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$1
 umask 022
 bash -c "$(cat "$5")" "$1/tools/update-test.sh"
 rc=$?
+if [[ $rc == 0 && -n $9 ]]; then
+    bash "$9"
+    rc=$?
+fi
 cg=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)
 echo "RESOURCES $(awk '/^usage_usec/ {print $2}' "$cg/cpu.stat") $(cat "$cg/memory.peak")"
 exit "$rc"
 """, "update", source, work, scratch, Path(__file__).resolve(), scratch/"suite.sh",
-        manifest["kind"], descriptor["platform"], descriptor["ram"]]
+        manifest["kind"], descriptor["platform"], descriptor["ram"], trial_script]
     (scratch/"suite.sh").write_text(contents)
     start = time.monotonic()
     disk = low = shutil.disk_usage(source).free
