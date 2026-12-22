@@ -102,7 +102,8 @@ def validate_result(row, plan, case, workflow, run_id, attempt, screens):
 def fetch_source(source, manifest, migration):
     origin = migrate.checkout(source, "handtop", manifest["source"])
     if migration:
-        migrate.run("git", "fetch", "-q", "--depth=1", origin,
+        # No tag following: a published release tag would block the local tag below.
+        migrate.run("git", "fetch", "-q", "--depth=1", "--no-tags", origin,
                     "refs/tags/v0.6.2:refs/tags/v0.6.2", cwd=source)
         need(migrate.run("git", "rev-parse", "v0.6.2^{commit}", cwd=source) == migrate.HISTORIC,
              "historical installer tag")

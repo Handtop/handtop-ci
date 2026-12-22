@@ -219,7 +219,8 @@ def main():
         src, apt = work/"source", work/"apt"
         report["stage"] = "source"
         origin = checkout(src, "handtop", m["source"])
-        run("git", "fetch", "-q", "--depth=1", origin, "refs/tags/v0.6.2:refs/tags/v0.6.2", cwd=src)
+        run("git", "fetch", "-q", "--depth=1", "--no-tags", origin, "refs/tags/v0.6.2:refs/tags/v0.6.2",
+            cwd=src)
         need(run("git", "rev-parse", "v0.6.2^{commit}", cwd=src) == HISTORIC, "historical tag")
         if m["kind"] == "release":
             run("git", "tag", "v"+m["version"], m["source"], cwd=src)
