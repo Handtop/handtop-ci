@@ -20,10 +20,10 @@ For a single-image development trial, `virtual_only` runs the Virtual diagnostic
 
 See [Actions](https://github.com/Handtop/handtop-ci/actions) for run results.
 <!-- handtop-ci:begin -->
-<!-- build 2026-12-21T17:35:10Z 50860249468 1 -->
+<!-- build 2026-12-23T15:39:30Z 51372254976 1 -->
 ## Latest candidate · PASS
 
-Handtop 0.6.4 · `ci-e22dddfddb6e498396000fa4d11a81ff` · 2026-12-21T17:35:10Z
+Handtop 0.6.5 · `ci-a2e4328009704aaf9a51c299b1680c4a` · 2026-12-23T15:39:30Z
 
-8/8 jobs passed across 4 model profiles · [Full results](https://github.com/Handtop/handtop-ci/actions/runs/50860249468/attempts/1) · [Hardware support](https://github.com/Handtop/handtop/blob/main/ports/README.md#models)
+8/8 jobs passed across 4 model profiles · [Full results](https://github.com/Handtop/handtop-ci/actions/runs/51372254976/attempts/1) · [Hardware support](https://github.com/Handtop/handtop/blob/main/ports/README.md#models)
 <!-- handtop-ci:end -->
