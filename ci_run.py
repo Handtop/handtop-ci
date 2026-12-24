@@ -28,8 +28,7 @@ def select(plan, ident):
 def validate_inputs(plan, manifest):
     kind = "release" if plan["kind"] == ci_plan.TRIAL_KIND else plan["kind"]
     need(kind in ("test", "release") and manifest["kind"] == kind
-         and all(manifest[k] == plan[k] for k in ("build_id", "source", "version"))
-         and ci_shots.valid_recipient(manifest["screens_recipient"]),
+         and all(manifest[k] == plan[k] for k in ("build_id", "source", "version")),
          "wrong candidate inputs")
     need(plan["jump"] == migrate.JUMP and len(plan["platforms"]) == 1,
          "review starting image and platform inputs")
@@ -306,8 +305,8 @@ def main(op):
             full = dict(row, result="PASS", data=data)
             validate_result(full, plan, case, workflow, run_id, attempt, expected)
             if case["suite"] == "virtual":
-                ci_shots.seal(folder/"source/work/screens", data["screen_sha256"],
-                              manifest["screens_recipient"], Path.cwd()/"screens.age")
+                ci_shots.pack(folder/"source/work/screens", data["screen_sha256"],
+                              Path.cwd()/"screens.tar")
         except Exception as exc:
             info = failure(row, progress, exc)
             if runner:

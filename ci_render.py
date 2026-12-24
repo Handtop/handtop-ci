@@ -27,10 +27,9 @@ def report(plan, expected_sha, rows, *, workflow, run_id, attempt, created_at,
     validate(plan, expected_sha)
     need(matches(r"[0-9a-f]{40}", workflow) and _positive(run_id) and _positive(attempt)
          and matches(UTC, created_at) and type(complete) is bool and type(workflow_ok) is bool and
-         kind in ("release", "pilot", "test", TRIAL_KIND), "invalid workflow identity")
+         kind in ("release", "test", TRIAL_KIND), "invalid workflow identity")
     datetime.strptime(created_at, "%Y-%m-%dT%H:%M:%SZ")
-    need(kind == plan["kind"] or (kind == "pilot" and plan["kind"] == "release"),
-         "plan and report kind disagree")
+    need(kind == plan["kind"], "plan and report kind disagree")
     found = case_index(plan, rows)
     cases = []
     for case in plan["cases"]:

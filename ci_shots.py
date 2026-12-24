@@ -1,10 +1,9 @@
-"""Encrypt only the PNG evidence selected by the verified Virtual report."""
+"""Pack only the PNG evidence selected by the verified Virtual report."""
 import hashlib
 import os
 from pathlib import Path
 import re
 import stat
-import subprocess
 import tarfile
 import tempfile
 
@@ -12,28 +11,13 @@ import tempfile
 MAX_FILES = 1024
 MAX_PNG = 64 * 1024**2
 MAX_TAR = 512 * 1024**2
-MAX_ARCHIVE = MAX_TAR + 1024**2
 ID = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 PNG = re.compile(rf"{ID}/{ID}/{ID}\.png")
-AGE_HEADER = b"age-encryption.org/v1\n-> X25519 "
 
 
 def _need(value, error):
     if not value:
         raise ValueError(error)
-
-
-def valid_recipient(value):
-    """Accept one public X25519 recipient. The age CLI also checks its checksum."""
-    return isinstance(value, str) and bool(re.fullmatch(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}", value))
-
-
-def _command(args, *, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL):
-    try:
-        return subprocess.run(args, stdin=stdin, stdout=stdout, stderr=subprocess.DEVNULL,
-                              timeout=180, check=True).stdout
-    except (OSError, subprocess.SubprocessError):
-        raise ValueError("age command failed") from None
 
 
 def _new(path):
@@ -43,29 +27,13 @@ def _new(path):
     return path
 
 
-def _file(path, limit, *, private=False):
+def _file(path, limit):
     path = Path(path).absolute()
     _need(path.resolve() == path, "unexpected link")
     info = path.lstat()
     _need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= limit,
           "invalid evidence file")
-    if private:
-        _need(stat.S_IMODE(info.st_mode) == 0o600, "unsafe age identity permissions")
     return path
-
-
-def new_key(path):
-    """Generate a private identity on the build host and return only its public recipient."""
-    target = _new(path)
-    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
-        key = Path(tmp) / "identity"
-        _command(["age-keygen", "-o", key])
-        _file(key, 4096, private=True)
-        public = _command(["age-keygen", "-y", key], stdout=subprocess.PIPE)
-        recipient = public.decode("ascii", errors="replace").strip()
-        _need(valid_recipient(recipient), "invalid public recipient")
-        os.link(key, target)
-    return recipient
 
 
 def _entries(expected):
@@ -128,43 +96,32 @@ def _unpack(stream, entries, root):
     _need(stream.read(1025) == bytes(1024), "unexpected or truncated tar data")
 
 
-def _check_age(stream):
-    _need(stream.read(len(AGE_HEADER)) == AGE_HEADER, "expected age X25519 ciphertext")
-    stream.seek(0)
-
-
-def seal(root, expected, recipient, output):
-    """Recheck the exact PNG bytes being sealed, then publish one encrypted file."""
-    _need(valid_recipient(recipient), "invalid age recipient")
+def pack(root, expected, output):
+    """Recheck the exact PNG bytes, then publish one uncompressed tar in planned order."""
     entries = _entries(expected)
     target = _new(output)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
-        archive = Path(tmp) / "screens.age"
-        with tempfile.TemporaryFile(dir=tmp, buffering=0) as plain, archive.open("xb") as encrypted:
-            _pack(Path(root), entries, plain)
-            _command(["age", "-r", recipient], stdin=plain, stdout=encrypted)
-        _file(archive, MAX_ARCHIVE)
-        with archive.open("rb") as encrypted:
-            _check_age(encrypted)
-            digest = hashlib.file_digest(encrypted, "sha256").hexdigest()
+        archive = Path(tmp) / "screens.tar"
+        with archive.open("xb", buffering=0) as stream:
+            _pack(Path(root), entries, stream)
+        _file(archive, MAX_TAR)
+        with archive.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
         os.link(archive, target)
     return digest
 
 
-def open_bundle(archive, expected, key, dest):
-    """Authenticate and verify the whole archive before making any PNG visible."""
+def unpack(archive, expected, dest):
+    """Verify the whole archive before making any PNG visible."""
     target = _new(dest)
     entries = _entries(expected)
-    key = _file(key, 4096, private=True)
-    archive = _file(archive, MAX_ARCHIVE)
+    archive = _file(archive, MAX_TAR)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         root = Path(tmp) / "screens"
         root.mkdir(mode=0o700)
-        # The child shares both file offsets. Avoid a buffered read-ahead at the header.
-        with archive.open("rb", buffering=0) as encrypted, tempfile.TemporaryFile(dir=tmp, buffering=0) as plain:
-            _check_age(encrypted)
-            _command(["age", "-d", "-i", key], stdin=encrypted, stdout=plain)
-            _unpack(plain, entries, root)
+        with archive.open("rb", buffering=0) as stream:
+            stream.seek(0, 2)
+            _unpack(stream, entries, root)
         _new(target)
         root.rename(target)
     return target

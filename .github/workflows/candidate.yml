@@ -114,11 +114,6 @@ jobs:
         run: |
           sudo apt-get -q update
           sudo apt-get -qy install --no-install-recommends rsync zstd python3-pytest python3-pil python3-gi gir1.2-gdkpixbuf-2.0 gir1.2-gtk-3.0 python3-cairo dpkg-dev apt-utils perl git util-linux xvfb xauth
-          if [[ "$SUITE" == virtual ]]; then
-            sudo apt-get -qy install --no-install-recommends age
-          fi
-        env:
-          SUITE: ${{ matrix.suite }}
       - name: Verify inputs and run the selected case
         env:
           CASE_ID: ${{ matrix.id }}
@@ -130,7 +125,7 @@ jobs:
         if: success() && matrix.suite == 'virtual'
         with:
           name: screens-${{ matrix.id }}-${{ github.run_attempt }}
-          path: screens.age
+          path: screens.tar
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
